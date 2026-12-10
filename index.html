@@ -5,31 +5,207 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Входящие заявки</title>
   <style>
-    body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.5 system-ui, sans-serif; }
-    textarea { box-sizing: border-box; display: block; width: 100%; margin: .5rem 0; padding: .5rem; font: inherit; }
-    button { padding: .4rem .8rem; font: inherit; }
-    pre { white-space: pre-wrap; }
+    :root {
+      color-scheme: light;
+      --border: #d0d7de;
+      --muted: #57606a;
+      --surface: #f6f8fa;
+      --ready-bg: #eefbf3;
+      --ready-border: #82cfa0;
+      --warn-bg: #fff8e5;
+      --warn-border: #d4a72c;
+      --warn-text: #735c0f;
+      --error-bg: #ffebe9;
+      --error-border: #ff8182;
+      --error-text: #a40e26;
+    }
+    body {
+      max-width: 42rem;
+      margin: 2rem auto;
+      padding: 0 1rem;
+      font: 1rem/1.5 system-ui, -apple-system, sans-serif;
+      color: #1f2328;
+    }
+    h1 { margin-bottom: 1rem; font-size: 1.6rem; }
+    label { font-weight: 600; display: block; }
+    textarea {
+      box-sizing: border-box;
+      display: block;
+      width: 100%;
+      margin: .5rem 0 .75rem;
+      padding: .6rem .75rem;
+      font: inherit;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      resize: vertical;
+    }
+    button {
+      padding: .45rem .95rem;
+      font: inherit;
+      font-weight: 500;
+      cursor: pointer;
+      border: 1px solid #1f2328;
+      border-radius: 6px;
+      background: #1f2328;
+      color: #ffffff;
+    }
+    button:disabled { opacity: .6; cursor: wait; }
+    #result { margin-top: 1.25rem; }
+    .banner {
+      padding: .75rem 1rem;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      margin: 0;
+    }
+    .banner[data-tone="warning"] {
+      background: var(--warn-bg);
+      border-color: var(--warn-border);
+      color: var(--warn-text);
+    }
+    .banner[data-tone="error"] {
+      background: var(--error-bg);
+      border-color: var(--error-border);
+      color: var(--error-text);
+    }
+    .card {
+      border: 1px solid var(--ready-border);
+      background: var(--ready-bg);
+      border-radius: 8px;
+      padding: 1rem;
+    }
+    .field + .field { margin-top: .85rem; }
+    .field-label {
+      font-size: .85rem;
+      font-weight: 600;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: .03em;
+      margin-bottom: .25rem;
+    }
+    .topic-badge {
+      display: inline-block;
+      margin: 0;
+      padding: .2rem .6rem;
+      border-radius: 999px;
+      background: #ffffff;
+      border: 1px solid var(--ready-border);
+      font-weight: 600;
+    }
+    .draft-box {
+      margin: 0;
+      padding: .75rem;
+      border-radius: 6px;
+      background: #ffffff;
+      border: 1px solid var(--border);
+      white-space: pre-wrap;
+    }
+    [hidden] { display: none !important; }
   </style>
 </head>
 <body>
   <h1>Входящие заявки</h1>
-  <form>
+  <form id="triage-form" novalidate>
     <label for="message">Текст заявки</label>
-    <textarea id="message" rows="4"></textarea>
-    <button type="submit">Разобрать заявку</button>
+    <textarea id="message" rows="4" placeholder="Например: Подскажите стоимость доставки до Екатеринбурга"></textarea>
+    <button id="submit-btn" type="submit">Разобрать заявку</button>
   </form>
-  <pre id="result" aria-live="polite"></pre>
+
+  <section id="result" aria-live="polite">
+    <p id="status-message" class="banner" hidden></p>
+    <div id="triage-card" class="card" hidden>
+      <div class="field">
+        <div class="field-label">Тема</div>
+        <p id="topic-value" class="topic-badge"></p>
+      </div>
+      <div class="field">
+        <div class="field-label">Черновик ответа</div>
+        <div id="draft-value" class="draft-box"></div>
+      </div>
+    </div>
+  </section>
+
   <script type="module">
-    const form = document.querySelector("form");
-    const result = document.querySelector("#result");
+    const TOPIC_LABELS = {
+      delivery: "Доставка (delivery)",
+      pricing: "Цены и стоимость (pricing)",
+      other: "Другое (other)",
+    };
+
+    const form = document.querySelector("#triage-form");
+    const messageInput = document.querySelector("#message");
+    const submitButton = document.querySelector("#submit-btn");
+    const statusMessage = document.querySelector("#status-message");
+    const triageCard = document.querySelector("#triage-card");
+    const topicValue = document.querySelector("#topic-value");
+    const draftValue = document.querySelector("#draft-value");
+
+    function clearDraft() {
+      topicValue.textContent = "";
+      draftValue.textContent = "";
+      triageCard.hidden = true;
+    }
+
+    function showBanner(text, tone = "info") {
+      statusMessage.textContent = text;
+      statusMessage.dataset.tone = tone;
+      statusMessage.hidden = false;
+    }
+
+    function renderTriageOutcome(httpStatus, payload) {
+      clearDraft();
+
+      if (httpStatus === 400 || payload?.status === "invalid_input") {
+        showBanner("Введите непустой текст заявки перед разбором.", "error");
+        messageInput.focus();
+        return;
+      }
+
+      if (
+        httpStatus === 200 &&
+        payload?.status === "ready" &&
+        typeof payload.topic === "string" &&
+        Object.hasOwn(TOPIC_LABELS, payload.topic) &&
+        typeof payload.draft === "string" &&
+        payload.draft.trim().length > 0
+      ) {
+        statusMessage.textContent = "";
+        statusMessage.hidden = true;
+        topicValue.textContent = TOPIC_LABELS[payload.topic];
+        draftValue.textContent = payload.draft;
+        triageCard.hidden = false;
+        return;
+      }
+
+      showBanner(
+        "Требуется ручной разбор: автоматический помощник не смог подготовить ответ. Определите тему и напишите ответ клиенту самостоятельно.",
+        "warning"
+      );
+    }
+
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const reply = await fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: document.querySelector("#message").value }),
-      });
-      result.textContent = JSON.stringify(await reply.json(), null, 2);
+      clearDraft();
+      submitButton.disabled = true;
+      showBanner("Разбираем заявку…", "info");
+
+      try {
+        const reply = await fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: messageInput.value }),
+        });
+        const data = await reply.json().catch(() => null);
+        renderTriageOutcome(reply.status, data);
+      } catch {
+        clearDraft();
+        showBanner(
+          "Не удалось связаться с сервером. Требуется ручной разбор заявки.",
+          "warning"
+        );
+      } finally {
+        submitButton.disabled = false;
+      }
     });
   </script>
 </body>
